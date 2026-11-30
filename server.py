@@ -15,8 +15,25 @@ import sys
 import time
 import base64
 import threading
-import fcntl
 import signal
+import subprocess
+# Windows 兼容：Windows 没有 fcntl，改用 msvcrt 锁
+IS_WIN = (os.name == "nt")
+if IS_WIN:
+    import msvcrt
+    # 代码和审批桥插件都写 "/tmp/..."；在 Windows 上它解析为当前盘符的 \tmp，确保它存在
+    os.makedirs("/tmp", exist_ok=True)
+else:
+    import fcntl
+
+
+def _kill_tree(pid):
+    """杀进程及其子进程：POSIX 用进程组，Windows 用 taskkill /T"""
+    if IS_WIN:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, timeout=10)
+    else:
+        os.killpg(pid, signal.SIGKILL)
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -28,7 +45,7 @@ CONFIG_FILE = os.path.join(BASE_DIR, "project_config.json")
 DEFAULT_PORT = 8766
 
 # 多项目根目录（可通过环境变量 COLLAB_PROJECTS_ROOT 覆盖）
-PROJECTS_ROOT = os.environ.get("COLLAB_PROJECTS_ROOT", "/Users/zames/Desktop/Project/agent-collab-projects")
+PROJECTS_ROOT = os.environ.get("COLLAB_PROJECTS_ROOT", os.path.join(os.path.dirname(BASE_DIR), "agent-nexus-projects"))
 
 # 全局锁，防止同进程内并发写冲突
 board_lock = threading.Lock()
@@ -643,13 +660,29 @@ def file_lock(filepath, exclusive=True):
     lock_path = filepath + ".lock"
     lock_fd = open(lock_path, "w")
     try:
-        if exclusive:
+        if IS_WIN:
+            # Windows：msvcrt 只有排他锁，读写都用排他锁（看板很小，影响可忽略）
+            while True:
+                try:
+                    lock_fd.seek(0)
+                    msvcrt.locking(lock_fd.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        elif exclusive:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         else:
             fcntl.flock(lock_fd, fcntl.LOCK_SH)
         yield
     finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        if IS_WIN:
+            try:
+                lock_fd.seek(0)
+                msvcrt.locking(lock_fd.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        else:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
         lock_fd.close()
 
 
@@ -1022,15 +1055,18 @@ def invite_agent(project, agent_id, name, role="", entry_type="guide", entry_tar
         guide = base + f"""
 
 【你的操作方式 · CLI（agentnexus 命令）】
-你不是聊天界面 Agent，而是终端 Agent——通过 agentnexus 命令行读写看板（身份保存在 ~/.agentnexus.json）：
-首次接入：  agentnexus onboard --project "{project}" --agent {agent_id} --name "{name}" --role "{role or '成员'}"
+你不是聊天界面 Agent，而是终端 Agent——通过 agentnexus 命令行读写看板。
+同一台电脑上可能有多个 Agent 共用 ~/.agentnexus.json，所以**每条命令都必须带 --name {agent_id}**：
+你已经被拉进班子（身份 {agent_id}），**不要再跑 onboard**——它会把你的显示名和接入方式覆盖成默认值。
 常用命令：
-  agentnexus status --project "{project}"              # 项目概览（含 @ 你的消息）
-  agentnexus my-tasks --project "{project}"            # 我的任务
-  agentnexus claim --project "{project}" --task Txx    # 认领任务（in_progress）
-  agentnexus update --project "{project}" --task Txx --status in_progress --progress 40
-  agentnexus send --project "{project}" --to planner --msg "你好"   # 发消息（@planner）
-  agentnexus conclude --project "{project}" --title "决策标题" --decision "内容"
+  agentnexus status   --project "{project}" --name {agent_id}              # 项目概览（含 @ 你的消息）
+  agentnexus my-tasks --project "{project}" --name {agent_id}              # 我的任务
+  agentnexus claim    --project "{project}" --name {agent_id} --task Txx   # 认领任务（in_progress）
+  agentnexus update   --project "{project}" --name {agent_id} --task Txx --status in_progress --progress 40
+  agentnexus update   --project "{project}" --name {agent_id} --task Txx --status review --note "交付说明"
+  agentnexus handoff  --project "{project}" --name {agent_id} --task Txx --text "交接说明"
+  agentnexus send     --project "{project}" --name {agent_id} --to planner --text "你好"   # 发消息（@planner）
+  agentnexus conclude --project "{project}" --name {agent_id} --title "决策标题" --decision "内容"
 
 节奏按上方【协作方式 · 轮询】来；工作态才轮询，收工态停。"""
     elif entry_type == "dsh":
@@ -2811,7 +2847,7 @@ def _dsh_find_node():
     return "node"  # 最后尝试 PATH
 
 DSH_NODE = _dsh_find_node()
-DSH_CLI = "/Users/zames/deepseek-harness/apps/cli/lib/bin.js"
+DSH_CLI = os.environ.get("DSH_CLI", "/Users/zames/deepseek-harness/apps/cli/lib/bin.js")  # 用环境变量 DSH_CLI 指向你本机 dsh 的 bin.js
 DSH_PROFILE = "sanguo-dsh"          # 三国指挥官专属 profile（锁 DeepSeek Flash + 看板协同指令）
 DSH_AGENT_ID = "terminal"           # 该会话在看板中的身份 ID
 # v2.20.6：日志路径可用环境变量覆盖，便于隔离测试不污染真实运行日志
@@ -2839,7 +2875,16 @@ DSH_MODEL_LABELS = {
 }
 
 
-DSH_PROFILE_TEMPLATE = "sanguo-dsh"   # profile 模板：providers/模型/协议段复制自此，身份段按成员替换
+DSH_PROFILE_TEMPLATE = os.environ.get("DSH_PROFILE_TEMPLATE", "sanguo-dsh")   # profile 模板：providers/模型/协议段复制自此，身份段按成员替换
+
+APPROVAL_BRIDGE_DIR = os.path.join(BASE_DIR, "tools", "approval-bridge")
+
+def _link_dir(src, dst):
+    """目录链接：Windows 用 junction（免管理员权限），其他系统用软链"""
+    if IS_WIN:
+        subprocess.run(["cmd", "/c", "mklink", "/J", dst, src], capture_output=True, timeout=10, check=True)
+    else:
+        os.symlink(src, dst)
 
 def _dsh_safe(s):
     """目录安全化：非字母数字转下划线"""
@@ -2911,8 +2956,8 @@ def _dsh_ensure_profile(project, agent_id, agent_name=None, agent_role=None):
             pkgs_dir = _os.path.join(tgt_dir, "node_modules", "@deepseek-ai")
             _os.makedirs(pkgs_dir, exist_ok=True)
             link_dst = _os.path.join(pkgs_dir, "dsh-agentnexus-approval-bridge")
-            if not _os.path.islink(link_dst):
-                _os.symlink("/Users/zames/Desktop/Project/agent-collab-dev/tools/approval-bridge", link_dst)
+            if not _os.path.lexists(link_dst):   # junction 不算 islink，用 lexists
+                _link_dir(APPROVAL_BRIDGE_DIR, link_dst)
                 _dsh_log("成员 profile 同步审批桥插件链接: %s" % tgt_dir)
         except Exception as e:
             _dsh_log("成员 profile 插件链接同步失败 %s: %s" % (tgt_dir, e))
@@ -2939,7 +2984,7 @@ def _dsh_ensure_profile(project, agent_id, agent_name=None, agent_role=None):
         try:
             pkgs_dir = _os.path.join(tgt_dir, "node_modules", "@deepseek-ai")
             _os.makedirs(pkgs_dir, exist_ok=True)
-            _os.symlink("/Users/zames/Desktop/Project/agent-collab-dev/tools/approval-bridge",
+            _link_dir(APPROVAL_BRIDGE_DIR,
                         _os.path.join(pkgs_dir, "dsh-agentnexus-approval-bridge"))
         except Exception as e:
             _dsh_log("成员 profile 插件链接失败 %s: %s" % (tgt_dir, e))
@@ -3319,7 +3364,7 @@ def _dsh_verify_model(project=None, profile_name=DSH_PROFILE):
         cmd = [DSH_NODE, DSH_CLI, "--profile", profile_name, "--dump-config"]
         if project:
             cmd += ["--patch", _dsh_lock_patch(project)]
-        out = _sp.run(cmd, capture_output=True, text=True, timeout=30)
+        out = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         cfg = out.stdout or ""
         model = None
         provider = None
@@ -4688,7 +4733,7 @@ def _dsh_stop_turn(project, agent_id):
     killed = False
     try:
         if pid:
-            os.killpg(pid, signal.SIGKILL)   # 进程组级：连同它起的子进程
+            _kill_tree(pid)   # 进程组级：连同它起的子进程
             killed = True
     except Exception:
         pass
@@ -4809,7 +4854,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
             _wd_reason[0] = reason
             _wd_stop[0] = True
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                _kill_tree(proc.pid)
             except Exception:
                 pass
             try:
@@ -4857,7 +4902,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
                         _wd_reason[0] = "watchdog"
                         _wd_stop[0] = True
                         try:
-                            os.killpg(proc.pid, signal.SIGKILL)  # v2.20.3：进程组级清理（含子进程）
+                            _kill_tree(proc.pid)  # v2.20.3：进程组级清理（含子进程）
                         except Exception:
                             pass
                         try:
@@ -4892,7 +4937,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
                                   "error": "这个成员的历史会话是在旧工作目录下录制的，无法恢复；已自动改用新会话。"})
                         _wd_stop[0] = True
                         try:
-                            os.killpg(proc.pid, signal.SIGKILL)  # v2.20.3：进程组级清理（含子进程）
+                            _kill_tree(proc.pid)  # v2.20.3：进程组级清理（含子进程）
                         except Exception:
                             pass
                         try:
@@ -4910,7 +4955,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
                                            + "、".join(sorted(DSH_MODEL_WHITELIST)) + "）。"})
                         _wd_stop[0] = True
                         try:
-                            os.killpg(proc.pid, signal.SIGKILL)
+                            _kill_tree(proc.pid)
                         except Exception:
                             pass
                         try:
@@ -4926,7 +4971,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
                                   "error": "模型服务暂不可用（上游 400）。请稍后重试，或在成员卡片右上角切换模型。"})
                         _wd_stop[0] = True
                         try:
-                            os.killpg(proc.pid, signal.SIGKILL)  # v2.20.3：进程组级清理（含子进程）
+                            _kill_tree(proc.pid)  # v2.20.3：进程组级清理（含子进程）
                         except Exception:
                             pass
                         try:
@@ -5000,7 +5045,7 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
             if kill_after_final and ev.get("type") == "final":
                 # 讨论场景：最终回复已交付，立即终止进程（dsh 是 agent 循环，不会自行退出）
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)  # v2.20.3：进程组级清理（含子进程）
+                    _kill_tree(proc.pid)  # v2.20.3：进程组级清理（含子进程）
                 except Exception:
                     pass
                 try:
