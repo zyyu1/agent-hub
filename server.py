@@ -2848,7 +2848,7 @@ def _dsh_find_node():
 
 DSH_NODE = _dsh_find_node()
 DSH_CLI = os.environ.get("DSH_CLI", "/Users/zames/deepseek-harness/apps/cli/lib/bin.js")  # 用环境变量 DSH_CLI 指向你本机 dsh 的 bin.js
-DSH_PROFILE = "sanguo-dsh"          # 三国指挥官专属 profile（锁 DeepSeek Flash + 看板协同指令）
+DSH_PROFILE = os.environ.get("DSH_PROFILE_TEMPLATE", "sanguo-dsh")          # 三国指挥官专属 profile（锁 DeepSeek Flash + 看板协同指令）
 DSH_AGENT_ID = "terminal"           # 该会话在看板中的身份 ID
 # v2.20.6：日志路径可用环境变量覆盖，便于隔离测试不污染真实运行日志
 DSH_LOG_FILE = os.environ.get("AGENTNEXUS_DSH_LOG", "/tmp/dsh_server.log")
@@ -2867,7 +2867,9 @@ def _dsh_log(msg):
 # 现在这份白名单是「成本白名单」，另有一道 profile 校验（见 _dsh_verify_model）。
 DSH_MODEL_WHITELIST = {"space-bunny-free", "deepseek-flash", "deepseek-v4.1-flash"}
 
-DSH_DEFAULT_MODEL = "space-bunny-free"
+DSH_DEFAULT_MODEL = os.environ.get("DSH_DEFAULT_MODEL", "space-bunny-free")
+# 模型锁里的 provider：上游写死 opencode-go-extra；DeepSeek 开放平台 API key 用 deepseek-official
+DSH_PROVIDER = os.environ.get("DSH_PROVIDER", "opencode-go-extra")
 DSH_MODEL_LABELS = {
     "space-bunny-free": "Space Bunny（限时免费）",
     "deepseek-flash": "DeepSeek Flash（旧别名）",
@@ -3292,7 +3294,7 @@ def _dsh_lock_patch(project):
         "- id: agent-default-model\n"
         "  name: '@deepseek-ai/dsh-agent-default-model'\n"
         "  config:\n"
-        "    provider: opencode-go-extra\n"
+        f"    provider: {DSH_PROVIDER}\n"
         f"    model: {model}\n"
     )
     try:
@@ -3332,6 +3334,10 @@ def _dsh_profile_model_ids(profile_name):
     这里把 profile 的事实来源拿来，启动前就能拦住。
     """
     if not profile_name:
+        return set()
+    # 只有上游的 opencode-go-extra 会在 profile 里逐条声明模型；deepseek-official 等 provider
+    # 的模型来自 API 列表，profile 里查不到，这里返回空集 = 不做这项检查（只保留白名单校验）
+    if DSH_PROVIDER != "opencode-go-extra":
         return set()
     try:
         path = os.path.join(os.path.expanduser("~"), ".dsh", "profiles", profile_name, "cordis.patch.yml")

@@ -52,12 +52,12 @@ CLI 模式下看板**不能主动叫醒**它们。开工时对它说「看一下
 
 任务的创建方式：由规划者（claude）按引导词里的「看板 JSON 红线」往 `collab_board.json` 的 `tasks` 里追加。
 
-## 5. DeepSeek harness 托管（待配置）
+## 5. DeepSeek harness 托管
 
-需要：
+前提：`npm install -g @deepseek-ai/dsh`，并把 DeepSeek 开放平台的 API key 设为用户环境变量 `DEEPSEEK_API_KEY`。
 
-1. 设置环境变量 `DSH_CLI` 指向本机 dsh 的 `apps\cli\lib\bin.js`
-2. 在 `%USERPROFILE%\.dsh\profiles\` 准备一个模板 profile，`cordis.patch.yml` 里身份段用 `{PROJECT}` `{NAME}` `{ID}` `{ROLE}` 占位符；用 `DSH_PROFILE_TEMPLATE` 指定它的名字
-3. 在 `tools\approval-bridge` 里装依赖（`npm install`）
+`start.bat` 已设置：`DSH_CLI`（npm 全局安装的 bin.js）、`DSH_PROFILE_TEMPLATE=agentnexus-dsh`、`DSH_PROVIDER=deepseek-official`、`DSH_DEFAULT_MODEL=deepseek-flash`。
 
-参考：`tools/sanguo-model-lock.yml`。
+模板 profile 由 headless 模板复制而来，文件里必须包含身份标题「【你的身份 · 每次开口前先确认】」（否则服务端会反复重建成员 profile）。
+
+暂未接入审批桥插件：托管成员遇到需要审批的操作会被直接拒绝（安全默认）。
