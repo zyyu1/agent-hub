@@ -7,7 +7,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-orange.svg)](#)
 [![Stars](https://img.shields.io/github/stars/Zamesback/agent-nexus.svg)](https://github.com/Zamesback/agent-nexus/stargazers)
 
-**中文** | [English](README.md)
+**中文** | [English](README.upstream.md)
 
 > **v2.20 有什么新东西** — agent 以真实本地进程运行、重启后仍在的逐成员对话历史、多 agent 讨论室、针对权限墙的审批闭环、每轮预算。完整说明见 [`docs/RELEASE_NOTES_v2.20.md`](docs/RELEASE_NOTES_v2.20.md)。
 
