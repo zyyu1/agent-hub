@@ -317,6 +317,7 @@ def configure(cfg: dict, session_token: str = ""):
         default_mention=cfg.get("routing", {}).get("default", "none"),
         max_hops=max_hops,
         online_checker=lambda: set(registry.get_active_names()) if registry else set(),
+        manager_checker=lambda: _hub_managers(cfg),   # agent-hub：Manager 派活规则
     )
     agents = AgentTrigger(registry, data_dir=data_dir)
 
@@ -898,6 +899,29 @@ async def _handle_new_message(msg: dict):
             store.add("system", f"{target} appears offline — message queued.", msg_type="system", channel=channel)
         if agents.is_available(target):
             await agents.trigger(target, message=chat_msg, channel=channel, prompt=custom_prompt)
+
+
+# --- agent-hub：Manager ---
+
+_HUB_MANAGER_ROLES = {"manager", "经理", "项目经理"}
+
+
+def _hub_managers(cfg: dict) -> set[str]:
+    """Manager 名单 = config.toml 里 [routing] manager（字符串或列表）
+    + 在界面上把角色设为 Manager / 经理 的 agent"""
+    names: set[str] = set()
+    m = (cfg.get("routing") or {}).get("manager") or []
+    if isinstance(m, str):
+        m = [m]
+    names.update(str(x).lower() for x in m if x)
+    try:
+        import mcp_bridge
+        for agent, role in mcp_bridge.get_all_roles().items():
+            if str(role).strip().lower() in _HUB_MANAGER_ROLES:
+                names.add(str(agent).lower())
+    except Exception:
+        pass
+    return names
 
 
 # --- broadcasting ---

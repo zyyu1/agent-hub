@@ -1327,6 +1327,7 @@ function buildStatusPills() {
 // --- Role presets (shared by pill popover + bubble picker) ---
 
 const ROLE_PRESETS = [
+    { label: 'Manager', emoji: '🧭' },   // agent-hub：设为 Manager 后，只有它的 @ 能叫醒其他 agent
     { label: 'Planner', emoji: '📋' },
     { label: 'Designer', emoji: '✨' },
     { label: 'Architect', emoji: '🏛️' },

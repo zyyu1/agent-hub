@@ -1,6 +1,6 @@
 # agent-hub 设计方案
 
-> 状态：v0.2（2026-12-01，新增群聊模式）。基于 AgentNexus（MIT）改造，本文是后续开发的唯一依据；改方案先改这份文档。
+> 状态：v0.3（2026-12-01，群聊层改用 agentchattr）。基于 AgentNexus（MIT）改造，本文是后续开发的唯一依据；改方案先改这份文档。
 
 ## 1. 目标
 
@@ -42,7 +42,26 @@ server.py ──────────────── collab_board.json（�
 
 看板事件（前端已认得）：`session` `status(step_start)` `tool_call` `tool_result` `thinking` `text` `final` `dsh_error`。
 
-## 3.5 群聊模式（v0.2 新增，日常主入口）
+## 3.4 v0.3 调整：群聊层改用 agentchattr
+
+调研 GitHub 后，群聊这一层改为直接使用 [agentchattr](https://github.com/bcurts/agentchattr)（MIT，约 1.6k star，原生支持 Windows），代码放在 `agentchattr/`（上游 `ff8d22e`，导入提交未改动，改动见后续提交）。
+
+| 方面 | agentchattr 现成提供 | agent-hub 的改动 |
+|---|---|---|
+| 群聊界面、频道、任务（Jobs）、会话模板 | ✓ | — |
+| 只有 @ 才叫醒（`routing.default = "none"`） | ✓ | — |
+| 防循环（`max_agent_hops`） | ✓ | 保留，Manager 也受此限制 |
+| **只有 Manager 的 @ 能叫醒其他 agent** | ✗（任何 agent 都能 @） | `router.py` 加 `manager_checker`；Manager 来自 `config.toml` 的 `[routing] manager`，或界面上把角色设为 Manager / 经理 |
+| DeepSeek 当 Manager | 有通用 API agent | `config.toml` 新增 `[agents.deepseek]`（官方 API、`deepseek-flash`、中文 Manager 提示词）+ `windows/start_deepseek.bat` |
+| Codex 不影响桌面客户端登录 | ✗ | `windows/start_codex_hub.bat` 设置独立 `CODEX_HOME`（agentchattr 用 `-c` 参数接 MCP，不写 `~/.codex`） |
+| 一键启动整个团队 | ✗ | `windows/start_hub.bat`：起服务 + DeepSeek / Claude / Codex 各开一个窗口 |
+| 编码 agent 的工作目录 | 上游默认 `..` | 改为仓库根目录下 `workspace/` |
+
+与 v0.2 自研群聊的区别：agentchattr 把 agent 放在**各自可见的终端窗口**里运行，通过往终端输入提示来叫醒（Windows 上用 `WriteConsoleInput`）；v0.2 是后台无窗口运行。v0.2 的 `chat.html` 与托管代码保留，作为备用。
+
+验证情况：路由规则 14 项新测试 + 上游路由测试通过；`_hub_managers` 单独验证通过；全部文件可编译。**上游完整测试与服务端联调未运行**（开发环境无法安装 fastapi 等依赖），需在 Windows 上实测。
+
+## 3.5 群聊模式（v0.2，自研版，现为备用）
 
 把协作简化成「公司群」：所有成员在一个群里，**被 @ 才干活**。入口：`http://localhost:8766/chat.html`。
 
@@ -96,7 +115,7 @@ server.py ──────────────── collab_board.json（�
 
 ## 7. 下一步（按优先级）
 
-1. **真实环境验收（群聊）**：Windows 上建群 → Manager(DeepSeek) / 设计(Claude) / 执行(Codex) 三人 → 跑通「@设计 聊天」「@Manager 发任务 → 派活 → 执行汇报」两条流程。
+1. **真实环境验收（agentchattr 群聊）**：Windows 上 `start_hub.bat` → 跑通「@claude 聊天不惊动别人」「@deepseek 发任务 → 派活 → 执行汇报」「codex @deepseek 不会叫醒它」三条流程。
 2. **Codex 隔离登录验收**：在独立 `CODEX_HOME` 下登录，确认桌面客户端登录不受影响。
 3. **收工 / 开工交接**（对应目标 3、4）：在现有 `protocol` 与 `handoff` 基础上，定义交接记录格式（需求 / 进度 / 下一位要读的文件清单），并让三种 runtime 的身份锚定都读它。
 4. 负责人名称可配置，去掉上游硬编码称呼。

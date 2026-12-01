@@ -5,11 +5,15 @@ import re
 
 class Router:
     def __init__(self, agent_names: list[str], default_mention: str = "both",
-                 max_hops: int = 4, online_checker=None):
+                 max_hops: int = 4, online_checker=None, manager_checker=None):
         self.agent_names = set(n.lower() for n in agent_names)
         self.default_mention = default_mention
         self.max_hops = max_hops
         self._online_checker = online_checker  # callable() -> set of online agent names
+        # agent-hub：callable() -> set of Manager agent names（小写）。
+        # 返回非空时进入「Manager 模式」：agent 之间只有 Manager 的 @ 会叫醒人，
+        # 其他 agent 的 @ 一律不路由（它们只在群里汇报）。返回空集合时与上游行为完全一致。
+        self._manager_checker = manager_checker
         # Per-channel state: { channel: { hop_count, paused, guard_emitted } }
         self._channels: dict[str, dict] = {}
         self._build_pattern()
@@ -73,12 +77,25 @@ class Router:
             # Only route if explicit @mention
             if not mentions:
                 return []
+            # agent-hub：Manager 模式下，非 Manager 的 agent 的 @ 不叫醒任何人
+            managers = self.managers()
+            if managers and sender.lower() not in managers:
+                return []
             ch["hop_count"] += 1
             if ch["hop_count"] > self.max_hops:
                 ch["paused"] = True
                 return []
             # Don't route back to self
             return [m for m in mentions if m != sender]
+
+    def managers(self) -> set[str]:
+        """agent-hub：当前的 Manager 集合（小写）；没有指定时为空集合"""
+        if not self._manager_checker:
+            return set()
+        try:
+            return {str(n).lower() for n in (self._manager_checker() or ()) if n}
+        except Exception:
+            return set()
 
     def continue_routing(self, channel: str = "general"):
         """Resume after loop guard pause."""

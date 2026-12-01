@@ -56,3 +56,6 @@ dsh_work/
 # 若哪天真想让交接摘要进仓库：git add -f 交接摘要.md
 对话存档.md
 交接摘要.md
+
+# agent-hub：agentchattr 里编码 agent 的默认工作目录
+/workspace/
