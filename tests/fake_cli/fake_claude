@@ -5,8 +5,14 @@ prompt = sys.stdin.read()
 log = os.environ.get("FAKE_CLI_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": sys.argv[1:], "stdin_len": len(prompt), "has_anchor": "身份" in prompt}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin_len": len(prompt), "has_anchor": "身份" in prompt,
+                            "is_manager": "你是本群的 Manager" in prompt, "is_group": "最近的群聊记录" in prompt,
+                            "codex_home": os.environ.get("CODEX_HOME", "")}, ensure_ascii=False) + "\n")
 sid = "claude-sess-1"
+# 被当成 Manager 叫醒时：回复里 @ 执行成员派活（用环境变量指定派给谁）
+MGR = "你是本群的 Manager" in prompt
+REPLY = ("收到。@%s 请写一个 hello.py，做完在群里汇报。" % os.environ.get("FAKE_DISPATCH_TO", "cx")) if MGR \
+    else "我是 Claude 成员，已写好 hello.py。"
 def out(o): print(json.dumps(o, ensure_ascii=False), flush=True)
 out({"type": "system", "subtype": "init", "session_id": sid, "cwd": os.getcwd(), "tools": ["Bash"]})
 out({"type": "assistant", "message": {"content": [{"type": "text", "text": "我先看下看板。"},
@@ -14,6 +20,6 @@ out({"type": "assistant", "message": {"content": [{"type": "text", "text": "我�
 out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": False, "content": "ok"}]}})
 out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "hello.py"), "content": "print(1)"}}]}})
 open(os.path.join(os.getcwd(), "hello.py"), "w").write("print(1)\n")
-out({"type": "assistant", "message": {"content": [{"type": "text", "text": "我是 Claude 成员，已写好 hello.py。"}]}})
-out({"type": "result", "subtype": "success", "is_error": False, "result": "我是 Claude 成员，已写好 hello.py。",
+out({"type": "assistant", "message": {"content": [{"type": "text", "text": REPLY}]}})
+out({"type": "result", "subtype": "success", "is_error": False, "result": REPLY,
      "session_id": sid, "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 50}})

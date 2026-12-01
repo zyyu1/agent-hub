@@ -5,7 +5,9 @@ prompt = sys.stdin.read()
 log = os.environ.get("FAKE_CLI_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": sys.argv[1:], "stdin_len": len(prompt), "has_anchor": "身份" in prompt}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin_len": len(prompt), "has_anchor": "身份" in prompt,
+                            "is_manager": "你是本群的 Manager" in prompt, "is_group": "最近的群聊记录" in prompt,
+                            "codex_home": os.environ.get("CODEX_HOME", "")}, ensure_ascii=False) + "\n")
 def out(o): print(json.dumps(o, ensure_ascii=False), flush=True)
 out({"type": "thread.started", "thread_id": "codex-thread-1"})
 out({"type": "turn.started"})

@@ -27,6 +27,21 @@ CODEX_MODEL = os.environ.get("AGENTNEXUS_CODEX_MODEL", "")
 
 LABELS = {"claude": "Claude Code", "codex": "Codex"}
 
+# Codex 命令行和桌面客户端默认共用 ~/.codex（含登录文件 auth.json）。看板托管的 Codex
+# 改用独立目录，登录、会话都放在这里，不影响客户端。首次使用需在这个目录下单独登录一次：
+#   $env:CODEX_HOME = "$env:USERPROFILE\.agent-hub\codex"; codex login --device-auth
+CODEX_HOME = os.environ.get("AGENTNEXUS_CODEX_HOME",
+                            os.path.join(os.path.expanduser("~"), ".agent-hub", "codex"))
+
+
+def runtime_env(runtime):
+    """托管进程的环境变量：Codex 指向独立的 CODEX_HOME"""
+    env = dict(os.environ)
+    if runtime == "codex":
+        os.makedirs(CODEX_HOME, exist_ok=True)
+        env["CODEX_HOME"] = CODEX_HOME
+    return env
+
 
 def find_cli(runtime):
     """找 CLI 可执行文件。Windows 上 npm 装的是 claude.cmd / codex.cmd，

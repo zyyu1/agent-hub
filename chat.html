@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>群聊 · agent-hub</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --line: #e4e6eb; --text: #1d2129; --dim: #86909c;
+    --me: #2f6fed; --me-text: #ffffff; --bubble: #ffffff; --mention: #e8f0ff; --mention-text: #2f6fed;
+    --mgr: #d97706; --busy: #16a34a;
+    --sans: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+  .app { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+
+  /* 左侧：成员 */
+  .side { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .side-head { padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+  .side-head h1 { margin: 0; font-size: 16px; }
+  .side-head select { margin-top: 8px; width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .side-head .links { margin-top: 8px; font-size: 12px; }
+  .side-head .links a { color: var(--dim); margin-right: 10px; text-decoration: none; }
+  .side-head .links a:hover { color: var(--me); }
+  .members { overflow-y: auto; padding: 8px; flex: 1; }
+  .mem { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; position: relative; }
+  .mem:hover { background: #f2f3f5; }
+  .mem .info { min-width: 0; flex: 1; }
+  .mem .nm { font-weight: 600; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+  .mem .rl { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--dim); }
+  .tag.mgr { border-color: var(--mgr); color: var(--mgr); }
+  .busy { color: var(--busy); font-size: 12px; }
+  .set-mgr { display: none; font-size: 11px; color: var(--me); background: none; border: 1px solid var(--me); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+  .mem:hover .set-mgr { display: inline-block; }
+  .side-foot { padding: 12px 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; line-height: 1.6; }
+
+  .av { width: 36px; height: 36px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 600; flex: none; }
+
+  /* 右侧：对话 */
+  .main { display: flex; flex-direction: column; min-height: 0; }
+  .main-head { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .main-head .t { font-weight: 600; font-size: 15px; }
+  .main-head .s { color: var(--dim); font-size: 12px; }
+  .msgs { flex: 1; overflow-y: auto; padding: 20px; }
+  .msg { display: flex; gap: 10px; margin-bottom: 16px; max-width: 820px; }
+  .msg.me { flex-direction: row-reverse; margin-left: auto; }
+  .msg .body { min-width: 0; max-width: calc(100% - 46px); }
+  .msg .meta { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+  .msg.me .meta { text-align: right; }
+  .bubble { background: var(--bubble); border: 1px solid var(--line); border-radius: 4px 12px 12px 12px; padding: 9px 12px; line-height: 1.6; word-wrap: break-word; white-space: pre-wrap; }
+  .msg.me .bubble { background: var(--me); color: var(--me-text); border-color: var(--me); border-radius: 12px 4px 12px 12px; }
+  .bubble .at { background: var(--mention); color: var(--mention-text); border-radius: 4px; padding: 0 3px; font-weight: 500; }
+  .msg.me .bubble .at { background: rgba(255,255,255,.22); color: #fff; }
+  .bubble pre { background: #f6f8fa; color: var(--text); border-radius: 6px; padding: 8px; overflow-x: auto; font-family: var(--mono); font-size: 12px; white-space: pre; margin: 6px 0; }
+  .bubble code { font-family: var(--mono); font-size: 12.5px; }
+  .sys { text-align: center; color: var(--dim); font-size: 12px; margin: 12px 0; white-space: pre-wrap; }
+  .empty { text-align: center; color: var(--dim); margin-top: 80px; }
+
+  .working { padding: 0 20px 6px; color: var(--busy); font-size: 12px; min-height: 18px; }
+  .composer { background: var(--panel); border-top: 1px solid var(--line); padding: 12px 20px 14px; position: relative; }
+  .composer textarea { width: 100%; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: inherit; height: 72px; outline: none; }
+  .composer textarea:focus { border-color: var(--me); }
+  .composer .row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+  .composer .hint { color: var(--dim); font-size: 12px; }
+  .composer button.send { background: var(--me); color: #fff; border: none; border-radius: 6px; padding: 7px 20px; font: inherit; cursor: pointer; }
+  .composer button.send:disabled { opacity: .5; cursor: default; }
+  .pop { position: absolute; bottom: 100%; left: 20px; width: 280px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 4px; display: none; max-height: 260px; overflow-y: auto; }
+  .pop .it { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .pop .it.on, .pop .it:hover { background: #f2f3f5; }
+  .pop .it .av { width: 26px; height: 26px; font-size: 12px; }
+  .pop .it small { color: var(--dim); }
+
+  @media (max-width: 760px) { .app { grid-template-columns: 1fr; } .side { display: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="side-head">
+      <h1>群聊</h1>
+      <select id="projSel" onchange="switchProject(this.value)"></select>
+      <div class="links"><a id="lnkOrg" href="#">组织图</a><a id="lnkBoard" href="#">任务看板</a><a href="/">项目总表</a></div>
+    </div>
+    <div class="members" id="members"></div>
+    <div class="side-foot">
+      只有被 <b>@</b> 的成员会开始干活。<br>
+      你和 <span style="color:var(--mgr)">Manager</span> 的 @ 能叫醒人；其他成员的 @ 不生效。<br>
+      鼠标移到成员上可「设为 Manager」。
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="main-head">
+      <div><div class="t" id="title">—</div><div class="s" id="subtitle"></div></div>
+    </div>
+    <div class="msgs" id="msgs"></div>
+    <div class="working" id="working"></div>
+    <div class="composer">
+      <div class="pop" id="pop"></div>
+      <textarea id="input" placeholder="发消息…  输入 @ 选择成员；Enter 发送，Shift+Enter 换行"></textarea>
+      <div class="row">
+        <span class="hint" id="hint">不 @ 任何人：消息只留在群里，不会叫醒任何成员</span>
+        <button class="send" id="sendBtn" onclick="send()">发送</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const ME = 'user';
+let PROJECT = new URLSearchParams(location.search).get('project') || '';
+let agents = [], messages = [], running = [], manager = '';
+let lastSig = '';
+
+const COLORS = ['#2f6fed', '#d97706', '#16a34a', '#9333ea', '#db2777', '#0891b2', '#dc2626', '#4f46e5'];
+function color(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function q(p) { return p + (p.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(PROJECT); }
+function agentById(id) { return agents.find(a => a.id === id); }
+function nameOf(id) { if (id === ME) return '我'; const a = agentById(id); return a ? (a.name || a.id) : (id || '?'); }
+function runtimeOf(a) {
+  const t = a.entry_type || (a.entry && a.entry.type) || '';
+  return ({ dsh: 'DeepSeek', claude: 'Claude', codex: 'Codex', cli: 'CLI', http: 'API', guide: '引导词' })[t] || '';
+}
+function isHosted(a) { return ['dsh', 'claude', 'codex'].includes(a.entry_type || (a.entry && a.entry.type)); }
+function avatar(id) { const n = nameOf(id); return `<div class="av" style="background:${id === ME ? '#1d2129' : color(id)}">${esc(n.slice(0, 1))}</div>`; }
+function fmtTime(ts) { const s = String(ts || ''); return s.length >= 16 ? s.slice(5, 10) + ' ' + s.slice(11, 16) : s; }
+function mins(sec) { sec = Math.max(0, Math.round(sec || 0)); return sec < 60 ? sec + ' 秒' : Math.floor(sec / 60) + ' 分'; }
+
+/* 正文渲染：转义 → 代码块 → 行内代码 → @高亮 */
+function renderText(t) {
+  let h = esc(t);
+  h = h.replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, c) => '<pre>' + c + '</pre>');
+  h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  const keys = [];
+  for (const a of agents) { keys.push(a.id); if (a.name) keys.push(a.name); }
+  keys.sort((x, y) => y.length - x.length);
+  for (const k of keys) {
+    const ek = esc(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    h = h.replace(new RegExp('@' + ek + '(?![\\w\\u4e00-\\u9fa5])', 'g'), m => '<span class="at">' + m + '</span>');
+  }
+  return h;
+}
+
+async function loadProjects() {
+  const r = await fetch('/api/projects').then(r => r.json()).catch(() => ({}));
+  const list = (r.projects || []).map(p => p.name || p);
+  const sel = document.getElementById('projSel');
+  sel.innerHTML = list.map(n => `<option value="${esc(n)}"${n === PROJECT ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  if (!PROJECT && list.length) { PROJECT = list[0]; history.replaceState(null, '', '?project=' + encodeURIComponent(PROJECT)); }
+  document.getElementById('lnkOrg').href = '/org_chart.html?project=' + encodeURIComponent(PROJECT);
+  document.getElementById('lnkBoard').href = '/collab_board_nothing.html?project=' + encodeURIComponent(PROJECT);
+}
+function switchProject(p) { location.search = '?project=' + encodeURIComponent(p); }
+
+async function refresh() {
+  if (!PROJECT) return;
+  try {
+    const [b, r, g] = await Promise.all([
+      fetch(q('/api/board')).then(r => r.json()),
+      fetch(q('/api/dsh/running')).then(r => r.json()).catch(() => ({})),
+      fetch(q('/api/group')).then(r => r.json()).catch(() => ({})),
+    ]);
+    agents = b.agents || []; messages = b.messages || []; running = r.running || []; manager = g.manager || '';
+    document.getElementById('title').textContent = (b.project_info && b.project_info.name) || PROJECT;
+    document.getElementById('subtitle').textContent = agents.filter(a => a.id !== ME).length + ' 位成员'
+      + (manager ? ' · Manager：' + nameOf(manager) : ' · 还没有指定 Manager');
+    renderMembers(); renderWorking();
+    const sig = messages.length + ':' + (messages.length ? messages[messages.length - 1].id : '') + ':' + agents.length;
+    if (sig !== lastSig) { lastSig = sig; renderMessages(); }
+  } catch (e) { document.getElementById('subtitle').textContent = '连接看板服务失败：' + e.message; }
+}
+
+function renderMembers() {
+  const busy = Object.fromEntries(running.map(x => [x.agentId, x]));
+  document.getElementById('members').innerHTML = agents.filter(a => a.id !== ME).map(a => {
+    const rt = runtimeOf(a), b = busy[a.id];
+    return `<div class="mem" onclick="mention('${esc(a.id)}')" title="点击 @ 这个成员">
+      ${avatar(a.id)}
+      <div class="info">
+        <div class="nm">${esc(a.name || a.id)}${a.id === manager ? '<span class="tag mgr">Manager</span>' : ''}${rt ? `<span class="tag">${rt}</span>` : ''}</div>
+        <div class="rl">${b ? `<span class="busy">● 工作中 · ${mins(b.elapsed)}</span>` : esc(a.role || '@' + a.id)}</div>
+      </div>
+      ${isHosted(a) && a.id !== manager ? `<button class="set-mgr" onclick="event.stopPropagation();setManager('${esc(a.id)}')">设为 Manager</button>` : ''}
+    </div>`;
+  }).join('') || '<div class="empty" style="margin-top:20px">还没有成员，先去组织图加人</div>';
+}
+
+function renderWorking() {
+  const el = document.getElementById('working');
+  el.textContent = running.length ? running.map(x => nameOf(x.agentId)).join('、') + ' 正在工作…' : '';
+}
+
+function renderMessages() {
+  const box = document.getElementById('msgs');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (!messages.length) { box.innerHTML = '<div class="empty">还没有消息。发布任务时记得 @ Manager。</div>'; return; }
+  box.innerHTML = messages.map(m => {
+    const snd = m.sender || '';
+    if ((m.type || '') === 'system' || snd === 'system') return `<div class="sys">${esc(m.content)}</div>`;
+    const me = snd === ME;
+    return `<div class="msg${me ? ' me' : ''}">
+      ${avatar(snd)}
+      <div class="body">
+        <div class="meta">${esc(nameOf(snd))}${snd === manager ? ' · Manager' : ''} · ${esc(fmtTime(m.timestamp))}</div>
+        <div class="bubble">${renderText(m.content)}</div>
+      </div>
+    </div>`;
+  }).join('');
+  if (atBottom || box.dataset.first !== '1') { box.scrollTop = box.scrollHeight; box.dataset.first = '1'; }
+}
+
+async function setManager(id) {
+  await fetch(q('/api/group/manager'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent_id: id }) });
+  refresh();
+}
+
+/* ---- 输入框：@ 选人 ---- */
+const input = document.getElementById('input'), pop = document.getElementById('pop');
+let popItems = [], popIdx = 0, atStart = -1;
+function mention(id) {
+  const v = input.value, sep = v && !/\s$/.test(v) ? ' ' : '';
+  input.value = v + sep + '@' + id + ' ';
+  input.focus(); updateHint();
+}
+function openPop(filter) {
+  const f = filter.toLowerCase();
+  popItems = agents.filter(a => a.id !== ME && ((a.id || '').toLowerCase().includes(f) || (a.name || '').toLowerCase().includes(f)));
+  if (!popItems.length) return closePop();
+  popIdx = 0; drawPop(); pop.style.display = 'block';
+}
+function drawPop() {
+  pop.innerHTML = popItems.map((a, i) => `<div class="it${i === popIdx ? ' on' : ''}" onmousedown="event.preventDefault();pickPop(${i})">
+    ${avatar(a.id)}<div><div>${esc(a.name || a.id)}${a.id === manager ? ' <span class="tag mgr">Manager</span>' : ''}</div><small>@${esc(a.id)} · ${esc(a.role || '')}</small></div></div>`).join('');
+}
+function closePop() { pop.style.display = 'none'; atStart = -1; }
+function pickPop(i) {
+  const a = popItems[i]; if (!a) return;
+  const pos = input.selectionStart;
+  input.value = input.value.slice(0, atStart) + '@' + a.id + ' ' + input.value.slice(pos);
+  const np = atStart + a.id.length + 2;
+  input.setSelectionRange(np, np); closePop(); input.focus(); updateHint();
+}
+input.addEventListener('input', () => {
+  const pos = input.selectionStart, before = input.value.slice(0, pos);
+  const m = before.match(/@([\w一-龥-]*)$/);
+  if (m) { atStart = pos - m[0].length; openPop(m[1]); } else closePop();
+  updateHint();
+});
+input.addEventListener('keydown', e => {
+  if (pop.style.display === 'block') {
+    if (e.key === 'ArrowDown') { popIdx = (popIdx + 1) % popItems.length; drawPop(); e.preventDefault(); return; }
+    if (e.key === 'ArrowUp') { popIdx = (popIdx - 1 + popItems.length) % popItems.length; drawPop(); e.preventDefault(); return; }
+    if (e.key === 'Enter' || e.key === 'Tab') { pickPop(popIdx); e.preventDefault(); return; }
+    if (e.key === 'Escape') { closePop(); return; }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+function mentionedIds(text) {
+  return agents.filter(a => a.id !== ME && (text.includes('@' + a.id) || (a.name && text.includes('@' + a.name)))).map(a => a.id);
+}
+function updateHint() {
+  const ids = mentionedIds(input.value);
+  document.getElementById('hint').textContent = ids.length
+    ? '发送后会叫醒：' + ids.map(nameOf).join('、')
+    : '不 @ 任何人：消息只留在群里，不会叫醒任何成员';
+}
+
+async function send() {
+  const text = input.value.trim();
+  if (!text || !PROJECT) return;
+  const btn = document.getElementById('sendBtn'); btn.disabled = true;
+  try {
+    const r = await fetch(q('/api/messages'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sender: ME, content: text, type: 'text' }) }).then(r => r.json());
+    if (r.ok === false) alert(r.error || '发送失败');
+    input.value = ''; updateHint(); await refresh();
+  } finally { btn.disabled = false; input.focus(); }
+}
+
+(async () => { await loadProjects(); await refresh(); setInterval(refresh, 2500); })();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # agent-hub 设计方案
 
-> 状态：v0.1（2026-12-01）。基于 AgentNexus（MIT）改造，本文是后续开发的唯一依据；改方案先改这份文档。
+> 状态：v0.2（2026-12-01，新增群聊模式）。基于 AgentNexus（MIT）改造，本文是后续开发的唯一依据；改方案先改这份文档。
 
 ## 1. 目标
 
@@ -42,6 +42,24 @@ server.py ──────────────── collab_board.json（�
 
 看板事件（前端已认得）：`session` `status(step_start)` `tool_call` `tool_result` `thinking` `text` `final` `dsh_error`。
 
+## 3.5 群聊模式（v0.2 新增，日常主入口）
+
+把协作简化成「公司群」：所有成员在一个群里，**被 @ 才干活**。入口：`http://localhost:8766/chat.html`。
+
+| 规则 | 说明 |
+|---|---|
+| 不 @ 的消息 | 只留在群里，谁都不叫醒 |
+| 用户 @ 某成员 | 只叫醒被 @ 的成员（例如和设计 agent 单独聊，不会惊动别人） |
+| Manager | 每个项目指定一位（群聊页左侧「设为 Manager」，存于 `project_config.json` 的 `group.manager`）。被叫醒后拆任务，在回复里 @ 成员派活，**它的 @ 会叫醒被点名的人** |
+| 其他成员的 @ | 不叫醒任何人（防止互相 @ 成循环）；干完在群里汇报，由用户或 Manager 决定下一步 |
+| 唤醒内容 | 按角色给不同提示（Manager：拆任务派活、自己不写代码；成员：只做点名给自己的部分、做完汇报），并附带群成员名单和最近 12 条群聊记录，成员不用自己去查看板 |
+
+既有的节流（每成员 / 每项目滚动窗口上限）、收工态不唤醒、只认最近消息等防护继续生效。
+
+角色分配（当前约定）：Manager = DeepSeek，设计 = Claude Code，执行 = Codex。
+
+实现：`server.py` 中 `_group_manager` / `_can_dispatch` / `_group_dispatch_from_reply` / `_group_context_block`；页面 `chat.html`；测试 `tests/t32_group_chat_test.py`（13 项，假 CLI 端到端）。
+
 ## 4. 本仓库相对上游的改动
 
 | 编号 | 改动 | 验证情况 |
@@ -53,6 +71,8 @@ server.py ──────────────── collab_board.json（�
 | R1 | 新增 `runtimes.py`：托管 Claude Code / Codex，卡片对话、会话续接、自动唤醒、交付物登记 | 假 CLI 端到端 30 项通过；Claude 事件格式已用真实输出核对；**真实托管一轮未实测** |
 | R2 | Windows 上 Claude Code 的 `PowerShell` 工具：显示为命令、默认放行 `agentnexus` | 测试通过 |
 | F1 | 修复：Windows 上没有 `pkill`，dsh 每轮启动会报错 | 代码修复，未在 Windows 实测 |
+| G1 | 群聊模式：Manager 派活、只有用户和 Manager 的 @ 能叫醒人、唤醒附带群聊记录、群聊页 `chat.html` | 假 CLI 端到端 13 项通过；**真实环境未实测** |
+| C1 | 托管 Codex 使用独立 `CODEX_HOME`（默认 `~/.agent-hub/codex`），不读写客户端的 `~/.codex` | 测试确认环境变量已传入；真实登录未实测 |
 
 测试：`python tests/t31_cli_runtimes_test.py`（新增）；上游回归套件仍全部通过，`t21_turn_budget` 的 5 项失败为上游原有。
 
@@ -68,7 +88,7 @@ server.py ──────────────── collab_board.json（�
 
 ## 6. 已知问题与风险
 
-1. **Codex 命令行与桌面客户端共用登录文件** `~/.codex/auth.json`：在命令行登录会影响客户端登录状态。Codex 托管在解决这个冲突之前**暂停**（可选方向：给托管进程单独的 `CODEX_HOME`）。
+1. **Codex 命令行与桌面客户端默认共用登录文件** `~/.codex/auth.json`：在命令行登录会影响客户端。v0.2 起托管 Codex 改用独立 `CODEX_HOME`；首次需在该目录下单独登录：`$env:CODEX_HOME="$env:USERPROFILE\.agent-hub\codex"; codex login --device-auth`（**务必先设好 CODEX_HOME 再登录**）。
 2. Windows 本机 1455 端口被系统保留时，Codex 浏览器登录失败（`os error 10013`）；设备码登录 `codex login --device-auth` 可绕开。
 3. Claude Code 命令行需单独登录（与桌面客户端不共享登录态）。
 4. 托管会话与桌面客户端里的对话互不相通。
@@ -76,8 +96,8 @@ server.py ──────────────── collab_board.json（�
 
 ## 7. 下一步（按优先级）
 
-1. **真实环境验收**：Windows 上分别完成 dsh / Claude Code 托管一轮（卡片对话 + 被 @ 唤醒 + 写回看板）。
-2. **Codex 隔离登录**：托管 Codex 使用独立 `CODEX_HOME`，不碰客户端登录；确认后恢复 Codex 托管。
+1. **真实环境验收（群聊）**：Windows 上建群 → Manager(DeepSeek) / 设计(Claude) / 执行(Codex) 三人 → 跑通「@设计 聊天」「@Manager 发任务 → 派活 → 执行汇报」两条流程。
+2. **Codex 隔离登录验收**：在独立 `CODEX_HOME` 下登录，确认桌面客户端登录不受影响。
 3. **收工 / 开工交接**（对应目标 3、4）：在现有 `protocol` 与 `handoff` 基础上，定义交接记录格式（需求 / 进度 / 下一位要读的文件清单），并让三种 runtime 的身份锚定都读它。
 4. 负责人名称可配置，去掉上游硬编码称呼。
 5. dsh 审批桥在 Windows 上接通。

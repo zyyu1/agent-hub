@@ -2050,6 +2050,52 @@ def _is_owner_sender(board_data, sender):
     return False
 
 
+# ===== 群聊模式（agent-hub 新增）=====
+# 一个项目可以指定一位 Manager：只有用户和 Manager 的 @ 会唤醒托管成员；
+# Manager 回复里 @ 到谁就叫醒谁；其他成员的 @ 不唤醒任何人（防止互相 @ 成循环）。
+def _group_manager(project):
+    try:
+        return ((load_config(project) or {}).get("group") or {}).get("manager") or ""
+    except Exception:
+        return ""
+
+
+def _group_set_manager(project, agent_id):
+    with config_lock:
+        cfg = load_config(project)
+        g = cfg.get("group") or {}
+        g["manager"] = agent_id or ""
+        cfg["group"] = g
+        save_config(cfg, project)
+
+
+def _can_dispatch(board_data, project, sender):
+    """这条消息的发送者能不能用 @ 叫醒别人：用户本人，或本项目的 Manager"""
+    if _is_owner_sender(board_data, sender):
+        return True
+    mgr = _group_manager(project)
+    return bool(mgr) and str(sender or "").strip().lstrip("@") == mgr
+
+
+def _group_dispatch_from_reply(project, manager_id, reply_id, text):
+    """Manager 的回复写回群里后：解析其中的 @，逐个叫醒被点名的托管成员"""
+    board = load_board(project) or {}
+    agents = board.get("agents", []) or []
+    targets = [aid for aid in detect_mentions(text, agents)
+               if aid != manager_id and not _is_owner_sender(board, aid)]
+    started = []
+    for aid in targets:
+        agent = next((a for a in agents if a.get("id") == aid), None)
+        if not agent or not _dsh_is_terminal_member(project, agent):
+            continue
+        msg = {"id": reply_id, "sender": manager_id, "content": text, "type": "text"}
+        if trigger_dsh_wake(project, aid, msg, reason="Manager 派活"):
+            started.append(aid)
+    if targets:
+        _dsh_log("Manager 派活: %s → 点名 %s，已叫醒 %s" % (manager_id, targets, started))
+    return started
+
+
 def trigger_agent_if_mentioned(msg, board_data, project=None):
     """T3.2: 检测消息中的@提及，如果auto_trigger开启则异步触发对应Agent
     T8.2: 如果Agent注册了http webhook，独立推送@消息（不依赖API模式）
@@ -2099,7 +2145,7 @@ def trigger_agent_if_mentioned(msg, board_data, project=None):
         if (nmsg.get("type") or "text") not in DSH_AUTO_WAKE_NO_WAKE_TYPES:
             dsh_mentioned = [a.get("id") for a in agents
                              if a.get("id") in mentioned and _dsh_is_terminal_member(project, a)]
-            if _is_owner_sender(board_data, sender):
+            if _can_dispatch(board_data, project, sender):
                 for agent_id in mentioned:
                     trigger_dsh_wake(project, agent_id, nmsg, reason="看板消息 @ 点名")
             elif dsh_mentioned:
@@ -2341,7 +2387,53 @@ def trigger_dsh_wake(project, agent_id, source_msg, reason="被 @ 点名"):
         return False
 
 
-def _dsh_auto_wake_prompt(project, sender_name, reason, content):
+def _group_context_block(project, agent_id, limit=12):
+    """最近的群聊记录 + 成员名单，直接塞进唤醒提示，成员不必再去查看板"""
+    board = load_board(project) or {}
+    agents = board.get("agents", []) or []
+    names = {a.get("id"): a.get("name") or a.get("id") for a in agents}
+    lines = []
+    for m in (board.get("messages") or [])[-limit:]:
+        if (m.get("type") or "") == "system":
+            continue
+        snd = m.get("sender") or "?"
+        lines.append("[%s] %s：%s" % (str(m.get("timestamp") or "")[11:16], names.get(snd, snd),
+                                     str(m.get("content") or "").replace("\n", " ")[:300]))
+    roster = ["- @%s  %s（%s）%s" % (a.get("id"), a.get("name") or a.get("id"), a.get("role") or "成员",
+                                    "  ← 你" if a.get("id") == agent_id else "")
+              for a in agents if a.get("id") != "user"]
+    return ("\n\n【群成员】\n" + "\n".join(roster) +
+            "\n\n【最近的群聊记录】\n" + ("\n".join(lines) or "（暂无）"))
+
+
+def _dsh_auto_wake_prompt(project, sender_name, reason, content, agent_id=None):
+    mgr = _group_manager(project)
+    if mgr and agent_id == mgr:
+        # Manager：负责拆任务、用 @ 派活，自己不动手写代码
+        return (
+            "【你是本群的 Manager】项目「%s」群里有新消息需要你处理。\n"
+            "触发方式：%s\n触发者：%s\n消息内容：\n%s\n\n"
+            "你的职责：\n"
+            "1) 把用户的需求拆成具体任务，在回复里用「@成员ID」把每项任务派给最合适的成员"
+            "（只有你的 @ 会叫醒他们，名单见下方【群成员】）；\n"
+            "2) 每条派活写清楚：要做什么、交付物是什么、放在哪个文件、做完怎么汇报；\n"
+            "3) 一次只派当前能并行开工的任务，有先后依赖的等前一项汇报后再派；\n"
+            "4) 你自己不写代码、不改文件；需求不清楚时直接问用户，不要猜；\n"
+            "5) 回复简短，用户在群聊里看你的消息。"
+            "%s"
+        ) % (project, reason, sender_name, (content or "")[:1500], _group_context_block(project, agent_id))
+    if mgr:
+        # 群聊模式下的普通成员：干活、汇报；@ 别人没有用
+        return (
+            "【群聊点名】项目「%s」群里有人点了你的名。\n"
+            "触发方式：%s\n触发者：%s\n消息内容：\n%s\n\n"
+            "要求：\n"
+            "1) 只做点名给你的那部分；需要的背景看下方【最近的群聊记录】；\n"
+            "2) 做完后回复一段简短汇报：做了什么、改了哪些文件、还有什么问题——这段回复会自动发到群里；\n"
+            "3) 不要 @ 其他成员（只有用户和 Manager 的 @ 能叫醒人），需要别人配合就在汇报里说明；\n"
+            "4) 只是聊天、提问时，直接回答，不要动手改文件。"
+            "%s"
+        ) % (project, reason, sender_name, (content or "")[:1500], _group_context_block(project, agent_id))
     return (
         "【自动唤醒】你在项目「%s」的看板里被点名了，请自行判断并行动。\n"
         "触发方式：%s\n"
@@ -2414,7 +2506,7 @@ def _dsh_auto_wake_worker(project, agent_id, source_msg, reason):
             sender = (nmsg.get("sender") or "").strip()
             sender_agent = next((a for a in board.get("agents", []) or [] if a.get("id") == sender), None)
             sender_name = ("%s（%s）" % (sender_agent.get("name") or sender, sender)) if sender_agent else (sender or "看板")
-            prompt = _dsh_auto_wake_prompt(project, sender_name, reason, nmsg.get("content", ""))
+            prompt = _dsh_auto_wake_prompt(project, sender_name, reason, nmsg.get("content", ""), agent_id)
             member_cfg = _dsh_member_cfg(project, agent_id) or {}
             session_id = member_cfg.get("session_id") or ""
             _dsh_log("自动唤醒开始: project=%s agent=%s reason=%s 触发消息 id=%s type=%s sender=%s" % (
@@ -2477,7 +2569,9 @@ def _dsh_auto_wake_worker(project, agent_id, source_msg, reason):
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z")
                 }])
             if box["text"]:
-                _dsh_append_board_reply(project, agent_id, box["text"], to=[sender] if sender else None)
+                rid = _dsh_append_board_reply(project, agent_id, box["text"], to=[sender] if sender else None)
+                if rid is not None and agent_id == _group_manager(project):
+                    _group_dispatch_from_reply(project, agent_id, rid, box["text"])
         finally:
             _dsh_running_clear(project, agent_id)
             lock.release()
@@ -4825,6 +4919,7 @@ def _cli_run(runtime, project, agent_id, prompt, session_id, emit, cwd, kill_aft
     try:
         proc = _sp.Popen(cmd, stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True,
                          encoding="utf-8", errors="replace", cwd=cwd or None,
+                         env=_rt.runtime_env(runtime),   # Codex：独立 CODEX_HOME，不碰客户端登录
                          start_new_session=not IS_WIN)
     except FileNotFoundError:
         if emit:
@@ -6206,6 +6301,10 @@ class CollabHandler(SimpleHTTPRequestHandler):
 
         # API: 成员「正在跑」状态（v2.20.24）——重开卡片时用它显示「还在跑」，
         # 而不是让一张刚打开的卡片看起来像没人干活。
+        if parsed.path == "/api/group":
+            self._send_json({"ok": True, "project": project, "manager": _group_manager(project)})
+            return
+
         if parsed.path == "/api/dsh/running":
             self._send_json({"ok": True, "project": project, "running": _dsh_running_list(project)})
             return
@@ -6452,6 +6551,16 @@ class CollabHandler(SimpleHTTPRequestHandler):
             return
 
         # API: Agent 入口注册（T8.1）
+        if parsed.path == "/api/group/manager":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception:
+                req = {}
+            _group_set_manager(project, (req.get("agent_id") or "").strip())
+            self._send_json({"ok": True, "manager": _group_manager(project)})
+            return
+
         if parsed.path == "/api/agents/register":
             self._handle_register_agent(project)
             return

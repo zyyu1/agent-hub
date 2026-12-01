@@ -96,8 +96,12 @@ ck("空名册 + 未知发送者不崩", M._is_owner_sender(None, "planner") is F
 print("\nB) 唤醒分支的源码契约 —— 非用户 @ 明确跳过")
 hook = SRC[SRC.index("v2.20.7：托管（dsh）成员的自动唤醒"):]
 hook = hook[:hook.index("# ===== 以下为API模式自动触发")]
-ck("分支先算 _is_owner_sender", "_is_owner_sender(board_data, sender)" in hook)
-ck("只有发起人时才 trigger_dsh_wake", "if _is_owner_sender(board_data, sender):" in hook)
+# agent-hub：群聊模式下改为「用户或本项目 Manager」才能叫醒人（_can_dispatch 内部仍先判 _is_owner_sender）
+ck("分支先算 _can_dispatch（用户或 Manager）", "_can_dispatch(board_data, project, sender)" in hook)
+ck("只有用户或 Manager 时才 trigger_dsh_wake", "if _can_dispatch(board_data, project, sender):" in hook)
+_cd = SRC[SRC.index("def _can_dispatch"):]
+_cd = _cd[:_cd.index("\ndef ")]
+ck("_can_dispatch 先认用户本人", "_is_owner_sender(board_data, sender)" in _cd)
 ck("非发起人时留日志（自动唤醒跳过（非用户 @））", "自动唤醒跳过（非用户 @" in hook)
 ck("日志里提示要用任务 assignee 派工", "要派工请用任务 assignee" in hook)
 ck("非托管成员的 @ 不打日志（dsh_mentioned 过滤）", "_dsh_is_terminal_member(project, a)" in hook)
