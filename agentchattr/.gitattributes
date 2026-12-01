@@ -3,3 +3,6 @@
 
 # Force LF for Unix-specific Python wrapper
 wrapper_unix.py text eol=lf
+
+# agent-hub：Windows 批处理统一 CRLF（LF 换行时 cmd 的 goto/标签可能出错）
+*.bat text eol=crlf
