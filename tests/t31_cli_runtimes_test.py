@@ -59,6 +59,20 @@ tr = R.Translator("claude")
 out = tr.feed({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "too many"})
 ok(any(e["type"] == "dsh_error" for e in out), "result 出错 → dsh_error", out)
 
+# 真实样例（Windows 上 Claude Code 2.1.316 未登录时的输出，节选字段）
+tr = R.Translator("claude")
+real = [{"type": "system", "subtype": "init", "session_id": "S", "cwd": "C:\\tmp"},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Not logged in · Please run /login"}]},
+         "error": "authentication_failed", "is_api_error_message": True, "session_id": "S"},
+        {"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login",
+         "session_id": "S", "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}}]
+out = [e for r in real for e in tr.feed(r)]
+errs = [e for e in out if e["type"] == "dsh_error"]
+ok(len(errs) == 1 and "login" in errs[0]["error"] and not any(e["type"] == "final" for e in out) and tr.finish() == [],
+   "真实样例：未登录 → 只报一次错误，不再当正文重复发", [e["type"] for e in out])
+ok(R._CLAUDE_TOOL_MAP.get("PowerShell") == "bash" and "PowerShell(agentnexus:*)" in R.CLAUDE_ALLOWED_TOOLS,
+   "Windows 的 PowerShell 工具：显示为命令、默认放行 agentnexus")
+
 print("\n== A2. Codex 事件翻译 ==")
 tr = R.Translator("codex")
 evs = [e for raw in run_fake("fake_codex") for e in tr.feed(raw)]

@@ -19,7 +19,7 @@ RUNTIMES = ("claude", "codex")
 CLAUDE_PERMISSION_MODE = os.environ.get("AGENTNEXUS_CLAUDE_PERMISSION_MODE", "acceptEdits")
 CLAUDE_ALLOWED_TOOLS = os.environ.get(
     "AGENTNEXUS_CLAUDE_ALLOWED_TOOLS",
-    "Bash(agentnexus:*),Read,Edit,Write,Glob,Grep")
+    "Bash(agentnexus:*),PowerShell(agentnexus:*),Read,Edit,Write,Glob,Grep")   # Windows 版有 PowerShell 工具
 CLAUDE_MODEL = os.environ.get("AGENTNEXUS_CLAUDE_MODEL", "")
 # Codex：exec 模式没有人能批准，只能靠沙箱限定范围
 CODEX_SANDBOX = os.environ.get("AGENTNEXUS_CODEX_SANDBOX", "workspace-write")
@@ -63,7 +63,7 @@ def build_cmd(runtime, session_id=""):
 
 
 # Claude Code 工具名 → 看板前端认得的小写名（决定图标和「它在干什么」的展示）
-_CLAUDE_TOOL_MAP = {"Bash": "bash", "Edit": "edit", "MultiEdit": "edit", "Write": "write",
+_CLAUDE_TOOL_MAP = {"Bash": "bash", "PowerShell": "bash", "Edit": "edit", "MultiEdit": "edit", "Write": "write",
                     "Read": "read", "Grep": "grep", "Glob": "glob", "WebFetch": "web_fetch",
                     "WebSearch": "web_search", "NotebookEdit": "edit"}
 
@@ -150,8 +150,12 @@ class Translator:
             if ev.get("is_error") or (ev.get("subtype") or "success") != "success":
                 self.error = str(ev.get("result") or ev.get("subtype") or "Claude Code 执行失败")
                 out.append({"type": "dsh_error", "error": "Claude Code：" + self.error[:300]})
+            if self.error:
+                # 出错时只发 dsh_error（例如未登录），不再把同一句话当成正文再发一遍
+                self.final_sent = True
+                return out
             # result 字段是最后一段正文；没有就用累计的
-            final = ev.get("result") if isinstance(ev.get("result"), str) and not self.error else ""
+            final = ev.get("result") if isinstance(ev.get("result"), str) else ""
             final = final or self.text
             if final:
                 self.text = final
