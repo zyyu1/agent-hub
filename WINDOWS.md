@@ -61,3 +61,21 @@ CLI 模式下看板**不能主动叫醒**它们。开工时对它说「看一下
 模板 profile 由 headless 模板复制而来，文件里必须包含身份标题「【你的身份 · 每次开口前先确认】」（否则服务端会反复重建成员 profile）。
 
 暂未接入审批桥插件：托管成员遇到需要审批的操作会被直接拒绝（安全默认）。
+
+## 6. 托管 Claude Code / Codex（本地改版新增）
+
+拉人时选「托管 Claude Code」或「托管 Codex」：看板在后台用本机命令行跑这个成员（`claude -p` / `codex exec`），卡片里直接对话，被 @ 或派任务时自动唤醒。
+
+前提：已安装**命令行版**并登录过（终端里能直接运行 `claude` / `codex`）。托管跑的会话和你桌面客户端里的对话互不相通。
+
+权限（后台没法弹窗问你，只能事先限定）：
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `AGENTNEXUS_CLAUDE_ALLOWED_TOOLS` | `Bash(agentnexus:*),Read,Edit,Write,Glob,Grep` | Claude 允许的工具；其他 shell 命令会被拒绝 |
+| `AGENTNEXUS_CLAUDE_PERMISSION_MODE` | `acceptEdits` | |
+| `AGENTNEXUS_CODEX_SANDBOX` | `workspace-write` | Codex 只能写工作区 |
+| `AGENTNEXUS_CLAUDE_MODEL` / `AGENTNEXUS_CODEX_MODEL` | 空（用 CLI 默认） | |
+| `AGENTNEXUS_CLAUDE_CLI` / `AGENTNEXUS_CODEX_CLI` | 自动在 PATH 里找 | 找不到时手动指定 |
+
+实现：`runtimes.py`（事件翻译）+ `server.py` 的 `_cli_run()`；测试 `tests/t31_cli_runtimes_test.py`（用 `tests/fake_cli/` 里的假 CLI）。

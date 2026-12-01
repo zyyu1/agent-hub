@@ -35,6 +35,8 @@ def _kill_tree(pid):
     else:
         os.killpg(pid, signal.SIGKILL)
 from contextlib import contextmanager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 让 runtimes.py 总能被找到
+import runtimes as _rt   # Claude Code / Codex 托管（Windows 本地改版新增）
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -1035,8 +1037,8 @@ def invite_agent(project, agent_id, name, role="", entry_type="guide", entry_tar
     返回 (success, message, guide)
     """
     entry_type = (entry_type or "manual").strip().lower()
-    if entry_type not in ("guide", "api", "cli", "dsh", "manual"):
-        return False, "entry_type 必须是 guide/api/cli/dsh/manual", ""
+    if entry_type not in ("guide", "api", "cli", "dsh", "manual") + _rt.RUNTIMES:
+        return False, "entry_type 必须是 guide/api/cli/dsh/claude/codex/manual", ""
     if entry_type == "api":
         entry = {"type": "http", "target": (entry_target or "").strip() or "http://localhost:8766"}
         guide = build_guide(project, agent_id, name, role, mode="api") + f"""
@@ -1080,6 +1082,14 @@ def invite_agent(project, agent_id, name, role="", entry_type="guide", entry_tar
 你由本工具托管：Zames 在卡片里说话或看板 @ 你，工具会直接把你叫起来——**不需要轮询**。"""
         guide += """
 「协作方式 · 托管（会被叫醒）」：被叫了就干，干完把结论回给 Zames 或写回看板。"""
+    elif entry_type in _rt.RUNTIMES:
+        label = _rt.LABELS[entry_type]
+        entry = {"type": entry_type, "target": "进程托管（本机 %s CLI）" % label}
+        guide = (f"Agent 接入信息（{label} · 进程托管）\n"
+                 f"项目：{project}    身份：{name}（{role or '成员'}）    id：{agent_id}\n\n"
+                 f"本工具会在后台用本机的 {label} 命令行跑这个成员：在组织视图点开卡片直接对话，"
+                 f"看板 @ 它或给它派任务时会自动叫醒。\n"
+                 f"前提：本机已安装 {label} 命令行版并完成登录。")
     elif entry_type == "manual":
         entry = {"type": "session", "target": "组织图手动添加"}
         guide = ""
@@ -2218,6 +2228,16 @@ _DSH_WAKE_AGENT_HISTORY = {}    # (project, agent_id) -> [ts, ...]
 _DSH_WAKE_ACTIVE = set()        # (project, agent_id) 正在自动唤醒
 
 
+def _member_runtime(agent):
+    """托管成员用哪个本地 CLI：claude / codex / dsh（默认）"""
+    if not isinstance(agent, dict):
+        return "dsh"
+    for t in (agent.get("entry_type"), (agent.get("entry") or {}).get("type")):
+        if t in _rt.RUNTIMES:
+            return t
+    return "dsh"
+
+
 def _dsh_is_terminal_member(project, agent):
     """成员是否托管（dsh）成员。v2.17.1 双字段兼容：entry.type 可能被 CLI onboard
     覆写成 session，但顶层 entry_type=dsh 或已有 dsh 会话配置说明仍是托管成员。"""
@@ -2231,6 +2251,8 @@ def _dsh_is_terminal_member(project, agent):
     if (agent.get("entry") or {}).get("type") == "dsh":
         return True
     if agent.get("entry_type") == "dsh":
+        return True
+    if _member_runtime(agent) in _rt.RUNTIMES:
         return True
     if "终端" in (agent.get("role") or ""):
         return True
@@ -4772,6 +4794,128 @@ def _handle_dsh_stop(self, project=None):
                      "label": info.get("label"), "note": "已叫停，这一轮已产出的回复会照常交付"})
 
 
+def _cli_claude_settings(project):
+    """Claude Code 的权限设置写成 JSON 文件再用 --settings 传入：
+    规则里有括号和星号，直接放命令行在 Windows 的 .cmd 包装里容易被转义坏。"""
+    files = get_project_files(project)
+    path = os.path.join(files["project_path"], "claude_runtime_settings.json")
+    allow = [x.strip() for x in _rt.CLAUDE_ALLOWED_TOOLS.split(",") if x.strip()]
+    body = {"permissions": {"allow": allow, "defaultMode": _rt.CLAUDE_PERMISSION_MODE}}
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        _dsh_log("写 Claude 设置失败 %s: %s" % (path, e))
+    return path
+
+
+def _cli_run(runtime, project, agent_id, prompt, session_id, emit, cwd, kill_after_final=False):
+    """托管 Claude Code / Codex 跑一轮。返回值与 _dsh_run 相同：(ok, session_id, usage)"""
+    import subprocess as _sp
+    cmd = _rt.build_cmd(runtime, session_id)
+    if runtime == "claude":
+        # 权限规则改走 --settings 文件
+        if "--allowedTools" in cmd:
+            i = cmd.index("--allowedTools")
+            del cmd[i:i + 2]
+        cmd += ["--settings", _cli_claude_settings(project)]
+    tr = _rt.Translator(runtime)
+    tr.session_id = session_id or ""
+    _dsh_log("%s 托管启动: agent=%s sid=%s cmd=%s" % (runtime, agent_id, session_id, " ".join(cmd[:6])))
+    try:
+        proc = _sp.Popen(cmd, stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True,
+                         encoding="utf-8", errors="replace", cwd=cwd or None,
+                         start_new_session=not IS_WIN)
+    except FileNotFoundError:
+        if emit:
+            emit({"type": "dsh_error", "error": "找不到 %s 命令行程序（%s）。请先安装并登录，或用环境变量 AGENTNEXUS_%s_CLI 指定路径。"
+                  % (_rt.LABELS[runtime], cmd[0], runtime.upper())})
+        return (False, session_id, tr.usage)
+    except Exception as e:
+        _dsh_log("%s 启动失败: %s" % (runtime, e))
+        if emit:
+            emit({"type": "dsh_error", "error": "%s 启动失败：%s" % (_rt.LABELS[runtime], e)})
+        return (False, session_id, tr.usage)
+    _dsh_proc_register(project, agent_id, proc, "对话")
+    try:
+        proc.stdin.write(prompt)
+        proc.stdin.close()
+    except Exception as e:
+        _dsh_log("%s 写入任务失败: %s" % (runtime, e))
+    # 空闲 watchdog + 单轮硬上限（与 dsh 同一套阈值）
+    last = [time.time()]
+    t0 = time.time()
+    stop = [""]
+    def _watchdog():
+        while proc.poll() is None:
+            time.sleep(5)
+            idle = time.time() - last[0]
+            if idle > 300 or time.time() - t0 > DSH_TURN_HARD_SECONDS:
+                stop[0] = "watchdog" if idle > 300 else "budget"
+                _dsh_log("%s 托管终止（%s）pid=%s" % (runtime, stop[0], proc.pid))
+                try:
+                    _kill_tree(proc.pid)
+                except Exception:
+                    pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                break
+    threading.Thread(target=_watchdog, daemon=True).start()
+    err_lines = []
+    def _stderr_reader():
+        try:
+            for line in proc.stderr:
+                line = line.strip()
+                if line:
+                    err_lines.append(line)
+                    _dsh_log("%s stderr: %s" % (runtime, line[:200]))
+        except Exception:
+            pass
+    threading.Thread(target=_stderr_reader, daemon=True).start()
+    cwd_seen = [cwd]
+    try:
+        for raw in proc.stdout:
+            raw = raw.strip()
+            if not raw:
+                continue
+            last[0] = time.time()
+            try:
+                ev = json.loads(raw)
+            except Exception:
+                continue
+            for out in tr.feed(ev):
+                if out.get("type") == "session" and out.get("cwd"):
+                    cwd_seen[0] = out["cwd"]
+                if out.get("type") == "tool_call" and out.get("tool") in DSH_ARTIFACT_TOOLS:
+                    _dsh_artifact_record(project, agent_id, out.get("tool"),
+                                         _dsh_artifact_paths_from_input(out.get("input")), cwd_seen[0])
+                if emit:
+                    emit(out)
+        for out in tr.finish():
+            if emit:
+                emit(out)
+        proc.wait(timeout=30)
+    except Exception as e:
+        _dsh_log("%s 托管读取异常: %s" % (runtime, e))
+    finally:
+        _dsh_proc_unregister(project, agent_id, proc)
+    if (project, agent_id) in _DSH_STOP_REQ:
+        _DSH_STOP_REQ.discard((project, agent_id))
+        _DSH_STOPPED.add((project, agent_id))
+        return (True, tr.session_id, tr.usage)
+    if stop[0]:
+        return (bool(tr.text), tr.session_id, tr.usage)
+    if proc.returncode != 0 and not tr.text:
+        msg = (err_lines[-1] if err_lines else "退出码 %s" % proc.returncode)[:300]
+        _dsh_log("%s 托管失败: rc=%s %s" % (runtime, proc.returncode, msg))
+        if emit and not tr.error:
+            emit({"type": "dsh_error", "error": "%s 运行失败：%s" % (_rt.LABELS[runtime], msg)})
+        return (False, tr.session_id, tr.usage)
+    return (True, tr.session_id, tr.usage)
+
+
 def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=False):
     """拉起 dsh headless 进程（按成员 profile），流式转发 NDJSON 事件。返回 (ok, session_id, usage_agg)
     kill_after_final：讨论场景专用——收到 final（最终回复）即终止进程。
@@ -4789,14 +4933,20 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
             member = a
             break
     prof_dir = None
-    if member:
+    _runtime = _member_runtime(member)
+    if member and _runtime == "dsh":
         prof_dir = _dsh_ensure_profile(project, agent_id,
                                        member.get("name"), member.get("role"))
     prof_name = _dsh_profile_name(project, agent_id) if prof_dir else DSH_PROFILE_TEMPLATE
     # v2.20.1：启动前清理该成员残留的 dsh 进程——dsh 是 agent 循环，回复 final 后不退出，
     # 若锁释放后旧进程仍活着，新进程用同一 --session-id 启动会报 "already owned by an active
     # write handle" 并挂起（表现为连续留言时断断续续、无回复）。
-    _sp.run(["pkill", "-9", "-f", "bin.js --profile " + prof_name], capture_output=True)
+    # Windows 没有 pkill：跳过（托管进程每轮结束都会被 _kill_tree 清掉）
+    if _runtime == "dsh" and not IS_WIN:
+        try:
+            _sp.run(["pkill", "-9", "-f", "bin.js --profile " + prof_name], capture_output=True)
+        except Exception:
+            pass
     # v2.19：身份锚定前缀（每次会话注入，防身份漂移/混淆——即使 profile 未重建也有强身份）
     # v2.20.20：补两条硬规则——「谁的指令算指令」与「不许翻别人的私聊记录」。起因是实测发现
     # 成员会去读同目录下别人的 dsh_chat/<成员>.json，把 Zames 只对某一个人说的话当成自己的任务。
@@ -4826,6 +4976,9 @@ def _dsh_run(project, agent_id, dsh_input, session_id, emit, kill_after_final=Fa
     dsh_input += _dsh_employee_memory_block(member)
     _run_cwd = _dsh_run_cwd(project)
     _dsh_log("dsh 工作目录: %s (workdir=%s)" % (_run_cwd or "(继承 server cwd)", _dsh_workdir_mode(project)))
+    # Claude Code / Codex 成员：走各自的 CLI，事件翻译成同一套格式
+    if _runtime in _rt.RUNTIMES:
+        return _cli_run(_runtime, project, agent_id, dsh_input, session_id, emit, _run_cwd, kill_after_final)
     # v2.20.11：会话与录制目录绑定。目录对不上时 dsh 直接报错退出、一个字都不产出，用户看到的是
     # Agent 永久不回话（之外还要白等 180 秒 watchdog）。这里在起进程之前就把它丢掉，改用新会话。
     if session_id and not _dsh_session_usable(session_id, _run_cwd):
@@ -5299,9 +5452,12 @@ def _handle_dsh_chat(self, project=None):
         self._send_json({"ok": False, "error": "成员 %s 不是终端托管成员（entry.type=%s），无法进行进程托管对话。" % (agent_id, entry_t or "无")}, status=400)
         return
     # 1) 成员 profile（模板复制+身份替换）→ 模型白名单校验
-    prof_dir = _dsh_ensure_profile(project, agent_id, member.get("name"), member.get("role"))
-    prof_name = _dsh_profile_name(project, agent_id) if prof_dir else DSH_PROFILE_TEMPLATE
-    ok, msg = _dsh_verify_model(project, prof_name)
+    if _member_runtime(member) == "dsh":
+        prof_dir = _dsh_ensure_profile(project, agent_id, member.get("name"), member.get("role"))
+        prof_name = _dsh_profile_name(project, agent_id) if prof_dir else DSH_PROFILE_TEMPLATE
+        ok, msg = _dsh_verify_model(project, prof_name)
+    else:
+        ok, msg = True, "%s 成员，跳过 dsh 模型校验" % _member_runtime(member)
     _dsh_log("verify: ok=%s %s" % (ok, msg))
     if not ok:
         self._send_json({"ok": False, "error": msg}, status=403)

@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+# 假 codex：按 codex exec --json 格式输出
+import json, os, sys
+prompt = sys.stdin.read()
+log = os.environ.get("FAKE_CLI_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin_len": len(prompt), "has_anchor": "身份" in prompt}, ensure_ascii=False) + "\n")
+def out(o): print(json.dumps(o, ensure_ascii=False), flush=True)
+out({"type": "thread.started", "thread_id": "codex-thread-1"})
+out({"type": "turn.started"})
+out({"type": "item.completed", "item": {"id": "i0", "type": "reasoning", "text": "先读看板"}})
+out({"type": "item.started", "item": {"id": "i1", "type": "command_execution", "command": "agentnexus my-tasks", "status": "in_progress"}})
+out({"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "agentnexus my-tasks", "aggregated_output": "boom", "exit_code": 1, "status": "failed"}})
+out({"type": "item.completed", "item": {"id": "i2", "type": "file_change", "changes": [{"path": "a.py", "kind": "add"}], "status": "completed"}})
+out({"type": "item.completed", "item": {"id": "i3", "type": "agent_message", "text": "我是 Codex 成员。"}})
+out({"type": "turn.completed", "usage": {"input_tokens": 80, "cached_input_tokens": 10, "output_tokens": 5}})
